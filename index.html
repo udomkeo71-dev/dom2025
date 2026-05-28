@@ -1,0 +1,600 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useState } from "react";
+import { motion, AnimatePresence } from "motion/react";
+import { Copy, Download, Eye, Code, Binary, Key, Sparkles, FileCode } from "lucide-react";
+import Header from "./components/Header";
+import UploadSection from "./components/UploadSection";
+import ConfigSection from "./components/ConfigSection";
+import Toast from "./components/Toast";
+import { TranspileConfig, UploadedImage } from "./types";
+import { parseLaTeXToHTML, determineDocHeader } from "./utils/latexParser";
+
+export default function App() {
+  // Config state
+  const [config, setConfig] = useState<TranspileConfig>({
+    latexTemplate: "book",
+    layoutStyle: "bilingual-block",
+    ocrMath: true,
+    ocrTables: true,
+    improveTranslation: true,
+    customApiKey: "",
+    referenceTemplate: "",
+  });
+
+  // UI state
+  const [showSettings, setShowSettings] = useState(false);
+  const [uploadedImages, setUploadedImages] = useState<UploadedImage[]>([]);
+  const [activeTab, setActiveTab] = useState<"preview" | "code">("preview");
+  const [compareMode, setCompareMode] = useState(false);
+
+  // Transpilation state
+  const [isLoading, setIsLoading] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState("កំពុងវិភាគរចនាសម្ព័ន្ធរូបភាព...");
+  const [latexResult, setLatexResult] = useState<string>("");
+  const [hasProcessed, setHasProcessed] = useState(false);
+
+  // Toast notifications state
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastType, setToastType] = useState<"success" | "error" | "info">("info");
+
+  const showToast = (message: string, type: "success" | "error" | "info" = "info") => {
+    setToastMessage(message);
+    setToastType(type);
+  };
+
+  const processFiles = (files: File[]) => {
+    const validFiles = files.filter((file) => file.type.startsWith("image/"));
+    
+    if (validFiles.length === 0) return;
+
+    const newImages: UploadedImage[] = [];
+    let processedCount = 0;
+
+    validFiles.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const base64 = e.target?.result as string;
+        const img: UploadedImage = {
+          id: Math.random().toString(36).substr(2, 9),
+          file,
+          previewUrl: URL.createObjectURL(file),
+          base64,
+        };
+
+        newImages.push(img);
+        processedCount++;
+
+        if (processedCount === validFiles.length) {
+          setUploadedImages((prev) => [...prev, ...newImages]);
+          showToast(`បានបញ្ចូលរូបភាព ${validFiles.length} សន្លឹកប្រកបដោយជោគជ័យ!`, "success");
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleGlobalPaste = (e: ClipboardEvent) => {
+    // If focused on an input that isn't the body, we might not want to intercept 
+    // but usually for images it depends.
+    const target = e.target as HTMLElement;
+    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+        // If it's the password field for API key, let it be.
+        return;
+    }
+
+    const items = e.clipboardData?.items;
+    if (!items) return;
+
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.indexOf("image") !== -1) {
+        const blob = items[i].getAsFile();
+        if (blob) files.push(blob);
+      }
+    }
+
+    if (files.length > 0) {
+      e.preventDefault();
+      processFiles(files);
+    }
+  };
+
+  // Attach global paste listener
+  useState(() => {
+    if (typeof window !== 'undefined') {
+      window.addEventListener("paste", handleGlobalPaste as any);
+    }
+  });
+
+  const handleClearAllImages = () => {
+    setUploadedImages([]);
+    setLatexResult("");
+    setHasProcessed(false);
+  };
+
+  const handleConfigChange = (updater: Partial<TranspileConfig>) => {
+    setConfig((prev) => ({ ...prev, ...updater }));
+  };
+
+  const handleProcess = async () => {
+    if (uploadedImages.length === 0) {
+      showToast("សូមបញ្ចូលរូបភាពជាមុនសិន!", "error");
+      return;
+    }
+
+    setIsLoading(true);
+    setLoadingStatus("កំពុងបញ្ជូនទិន្នន័យទៅកាន់ប្រព័ន្ធវិភាគ AI...");
+
+    try {
+      // Small status transition emulation for a high-quality feedback loop
+      const timer = setTimeout(() => {
+        setLoadingStatus("AI កំពុងបកប្រែ និងចងក្រងកូដ LaTeX តាមគំរូ V2-Education...");
+      }, 1500);
+
+      const response = await fetch("/api/transpile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          images: uploadedImages.map((img) => img.base64),
+          latexTemplate: config.latexTemplate,
+          referenceTemplate: config.referenceTemplate,
+          ocrMath: config.ocrMath,
+          ocrTables: config.ocrTables,
+          improveTranslation: config.improveTranslation,
+          customApiKey: config.customApiKey,
+        }),
+      });
+
+      clearTimeout(timer);
+      const data = await response.json();
+
+      if (!response.ok) {
+        let errorMsg = data.error || "ការបំប្លែងឯកសារជួបបញ្ហាអាក់អន់ស្រពន់ចិត្ត";
+        
+        // Handle specific API/Connectivity errors
+        if (response.status === 429) {
+          errorMsg = "អ្នកបានប្រើប្រាស់អស់កូតាឥតគិតថ្លៃសម្រាប់ថ្ងៃនេះហើយ។ សូមបញ្ចូល API Key ផ្ទាល់ខ្លួននៅក្នុង Settings ដើម្បីបន្តប្រើប្រាស់។";
+        } else if (response.status === 401) {
+          errorMsg = "API Key មិនត្រឹមត្រូវ ឬមិនទាន់បានដាក់បញ្ចូល។ សូមពិនិត្យមើល settings សាជាថ្មី។";
+        } else if (data.error?.toLowerCase().includes("quota") || data.error?.toLowerCase().includes("limit")) {
+          errorMsg = "កូតា API ត្រូវបានប្រើប្រាស់អស់។ សូមប្រើប្រាស់ Key ផ្ទាល់ខ្លួនដើម្បីជៀសវាងបញ្ហានេះ។";
+        }
+
+        throw new Error(errorMsg);
+      }
+
+      setLatexResult(data.latex || "");
+      setHasProcessed(true);
+      setActiveTab("preview");
+      showToast("បំប្លែងឯកសារប្រកបដោយជោគជ័យ!", "success");
+    } catch (err: any) {
+      showToast(err.message || "មានកំហុសបច្គេកទេសក្នុងអំឡុងពេលវិភាគ!", "error");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCopyCode = () => {
+    if (!latexResult) {
+      showToast("គ្មានកូដសម្រាប់ចម្លងឡើយ!", "error");
+      return;
+    }
+
+    // Creating temp textarea for secure copying in sandboxed iframe environment
+    const textarea = document.createElement("textarea");
+    textarea.value = latexResult;
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      document.execCommand("copy");
+      showToast("ចម្លងកូដ LaTeX ទៅកាន់ Clipboard រួចរាល់!", "success");
+    } catch (err) {
+      showToast("ការរក្សាទុកទិន្នន័យចម្លងបរាជ័យ!", "error");
+    }
+    document.body.removeChild(textarea);
+  };
+
+  const handleDownloadFile = () => {
+    if (!latexResult) {
+      showToast("គ្មានឯកសារសម្រាប់ទាញយកឡើយ!", "error");
+      return;
+    }
+
+    const blob = new Blob([latexResult], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bilingual_book_${Date.now()}.tex`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showToast("ទាញយកឯកសារ .tex រួចរាល់!", "success");
+  };
+
+  const handleExportHTML = () => {
+    if (!latexResult) {
+      showToast("គ្មានលទ្ធផលសម្រាប់ចងក្រងឡើយ!", "error");
+      return;
+    }
+
+    const parsed = parseLaTeXToHTML(latexResult);
+    const header = determineDocHeader(latexResult);
+    
+    const htmlContent = `
+<!DOCTYPE html>
+<html lang="km">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>${parsed.title || "Math Contest Export"}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Kantumruy+Pro:wght@400;600;700&family=Freehand&display=swap" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Kantumruy+Pro:wght@400;500;600;700&display=swap');
+        
+        body {
+            font-family: 'Inter', 'Kantumruy Pro', sans-serif;
+            background-color: #f8fafc;
+            color: #1e293b;
+        }
+        .font-khmer { font-family: 'Kantumruy Pro', sans-serif; }
+        .contest-block {
+            background: white;
+            padding: 2rem;
+            border-radius: 0.75rem;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+            margin: 2rem 0;
+            border: 1px solid #e2e8f0;
+        }
+        .math-block {
+            background-color: #f1f5f9;
+            padding: 1rem;
+            border-radius: 0.5rem;
+            text-align: center;
+            margin: 1.5rem 0;
+            font-family: serif;
+            font-style: italic;
+        }
+        .math-inline {
+            font-family: serif;
+            font-style: italic;
+            color: #4338ca;
+            padding: 0 0.25rem;
+        }
+        @media print {
+            body { background: white; }
+            .contest-block { box-shadow: none; border: 1px solid #ddd; break-inside: avoid; }
+        }
+    </style>
+</head>
+<body class="p-8 max-w-4xl mx-auto">
+    <header class="text-center border-b pb-4 mb-8">
+        <p class="text-[10px] tracking-[0.2em] uppercase text-slate-500 font-semibold mb-2">${header}</p>
+        ${parsed.title ? `<h1 class="text-3xl font-bold text-slate-900">${parsed.title}</h1>` : ""}
+    </header>
+    <main>
+        ${parsed.bodyHtml}
+    </main>
+    <footer class="mt-12 pt-8 border-t text-center text-xs text-slate-400">
+        Generated by Math-LaTeX Professional V2
+    </footer>
+</body>
+</html>
+    `;
+
+    const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `math_export_${Date.now()}.html`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showToast("ចងក្រង និងទាញយកកូដ HTML រួចរាល់!", "success");
+  };
+
+  // Parsing the generated LaTeX syntax to standard structured HTML preview
+  const parsedPreview = latexResult ? parseLaTeXToHTML(latexResult) : null;
+  const docHeaderLabel = latexResult ? determineDocHeader(latexResult) : "";
+
+  return (
+    <div className="bg-[#0b0f19] text-slate-100 min-h-screen font-sans flex flex-col selection:bg-indigo-500/30 selection:text-indigo-200 overflow-x-hidden">
+      {/* Glow Ambient Blobs */}
+      <div className="absolute top-0 left-1/4 w-96 h-96 bg-indigo-600/10 rounded-full blur-[120px] pointer-events-none"></div>
+      <div className="absolute top-10 right-1/4 w-80 h-80 bg-violet-600/10 rounded-full blur-[100px] pointer-events-none"></div>
+
+      {/* Main Navbar */}
+      <Header
+        onToggleSettings={() => setShowSettings(!showSettings)}
+        showSettings={showSettings}
+      />
+
+      {/* Content Workspace */}
+      <main className="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 relative z-10">
+        
+        {/* API settings expandable banner */}
+        <AnimatePresence>
+          {showSettings && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden"
+            >
+              <div className="bg-slate-900/85 border border-slate-800/80 rounded-2xl p-5 mb-2 shadow-2xl backdrop-blur-md">
+                <div className="flex items-start space-x-3">
+                  <div className="p-2 bg-amber-500/10 text-amber-400 rounded-lg">
+                    <Key className="w-5 h-5" />
+                  </div>
+                  <div className="flex-grow space-y-2">
+                    <h3 className="text-sm font-semibold text-slate-200">
+                      ការកំណត់ប្រព័ន្ធស្កេនរូបភាព (Gemini API Key)
+                    </h3>
+                    <p className="text-xs text-slate-400 leading-relaxed max-w-3xl">
+                      ជាលំនាំដើម កម្មវិធីនេះដំណើរការដោយប្រើប្រាស់ API Key សុវត្ថិភាពពី Server-Side config ផ្ទាល់។
+                      ប្រសិនបើចង់ប្រើប្រាស់គណនី ឬ API Key ផ្ទាល់ខ្លួនរបស់អ្នកដើម្បីជៀសវាងបញ្ហាកម្រិតនៃការប្រើប្រាស់ (Rate Limits) 
+                      សូមបញ្ចូល API Key របស់អ្នកនៅទីនេះ។
+                    </p>
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <input
+                        type="password"
+                        placeholder="បញ្ចូល Gemini API Key នៅទីនេះ..."
+                        value={config.customApiKey}
+                        onChange={(e) => handleConfigChange({ customApiKey: e.target.value })}
+                        className="bg-slate-950/80 border border-slate-800 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 rounded-xl px-4 py-2.5 text-sm text-slate-200 outline-none flex-grow placeholder:text-slate-600 transition-all font-mono"
+                      />
+                      <button
+                        onClick={() => {
+                          setShowSettings(false);
+                          showToast(
+                            config.customApiKey.trim() !== ""
+                              ? "គណនី API Key ផ្ទាល់ខ្លួនត្រូវបានដំឡើង!"
+                              : "បានលុប key ផ្ទាល់ខ្លួន និងប្តូរមកប្រើ API រួមវិញ",
+                            "success"
+                          );
+                        }}
+                        className="bg-indigo-600 hover:bg-indigo-500 text-white font-medium text-xs px-5 py-2.5 rounded-xl transition-all shadow-lg active:scale-95 cursor-pointer"
+                      >
+                        រក្សាទុក
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Primary Interactive Columns Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          
+          {/* Left controlling configurations (5 cols) */}
+          <div className="lg:col-span-5 flex flex-col space-y-5">
+            <UploadSection
+              images={uploadedImages}
+              onImagesChange={setUploadedImages}
+              onClearAll={handleClearAllImages}
+              showToast={showToast}
+              onProcessFiles={processFiles}
+            />
+
+            <ConfigSection
+              config={config}
+              onConfigChange={handleConfigChange}
+              onProcess={handleProcess}
+              disabled={uploadedImages.length === 0}
+              isLoading={isLoading}
+            />
+          </div>
+
+          {/* Right Previewing and Transpiling Panel (7 cols) */}
+          <div className="lg:col-span-7 flex flex-col min-h-[500px]">
+            <div className="bg-slate-900/50 border border-slate-800/80 rounded-2xl flex flex-col flex-grow backdrop-blur-sm overflow-hidden min-h-[560px] shadow-2xl">
+              
+              {/* Output Tab Control Options */}
+              <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-2.5 bg-slate-900/80 select-none">
+                <div className="flex space-x-2">
+                  <button
+                    onClick={() => setActiveTab("preview")}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-all flex items-center space-x-1.5 focus:outline-none cursor-pointer ${
+                      activeTab === "preview"
+                        ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+                        : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>គំរូសៀវភៅទ្វិភាសា</span>
+                  </button>
+
+                  <button
+                    onClick={() => setActiveTab("code")}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-all flex items-center space-x-1.5 focus:outline-none cursor-pointer ${
+                      activeTab === "code"
+                        ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
+                        : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                    }`}
+                  >
+                    <Code className="w-3.5 h-3.5" />
+                    <span>កូដ LaTeX Source</span>
+                  </button>
+
+                  {activeTab === "preview" && hasProcessed && (
+                    <button
+                      onClick={() => setCompareMode(!compareMode)}
+                      className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-all flex items-center space-x-1.5 focus:outline-none cursor-pointer ${
+                        compareMode
+                          ? "bg-indigo-600/20 text-indigo-400 border border-indigo-500/30"
+                          : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>ផ្ទៀងផ្ទាត់ (Compare)</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Exporter Action Utilities */}
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    onClick={handleCopyCode}
+                    disabled={!latexResult}
+                    className={`p-2 rounded-lg transition-all focus:outline-none ${
+                      latexResult
+                        ? "text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                        : "text-slate-700 cursor-not-allowed"
+                    }`}
+                    title="ចម្លងកូដ LaTeX"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    onClick={handleExportHTML}
+                    disabled={!latexResult}
+                    className={`p-2 rounded-lg transition-all focus:outline-none ${
+                      latexResult
+                        ? "text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                        : "text-slate-700 cursor-not-allowed"
+                    }`}
+                    title="ទាញយក HTML (សម្រាប់រក្សាទុក)"
+                  >
+                    <FileCode className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    onClick={handleDownloadFile}
+                    disabled={!latexResult}
+                    className={`p-2 rounded-lg transition-all focus:outline-none ${
+                      latexResult
+                        ? "text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                        : "text-slate-700 cursor-not-allowed"
+                    }`}
+                    title="ទាញយកឯកសារ .tex"
+                  >
+                    <Download className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Dynamic Viewport Container */}
+              <div className="flex-grow p-4 sm:p-5 relative bg-slate-950/20 flex flex-col">
+                
+                {/* Empty Default State */}
+                {!hasProcessed && !isLoading && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-4">
+                    <div className="w-16 h-16 rounded-2xl border border-slate-800 bg-slate-900/30 flex items-center justify-center text-slate-600">
+                      <Binary className="w-8 h-8 animate-pulse" />
+                    </div>
+                    <div className="max-w-md">
+                      <p className="text-sm font-semibold text-slate-300">រង់ចាំការបំប្លែងទិន្នន័យពីអ្នក</p>
+                      <p className="text-xs text-slate-500 mt-1.5 leading-relaxed font-light">
+                        នៅពេលអ្នកបញ្ចូលរូបភាពទំព័រសៀវភៅ និងចុចប៊ូតុង "បំប្លែង និងបកប្រែ" លទ្ធផលគំរូ LaTeX ស្របតាមទម្រង់សៀវភៅគណិតវិទ្យា (V2 Style) នឹងបង្ហាញនៅទីនេះ។
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Processing Overlay loading screen */}
+                {isLoading && (
+                  <div className="absolute inset-0 bg-[#0b0f19]/95 backdrop-blur-sm z-30 flex flex-col items-center justify-center p-6 text-center space-y-4">
+                    <div className="relative w-16 h-16">
+                      <div className="absolute inset-0 rounded-full border-4 border-slate-800"></div>
+                      <div className="absolute inset-0 rounded-full border-4 border-b-transparent border-indigo-500 animate-spin"></div>
+                    </div>
+                    <div className="space-y-2">
+                      <h4 className="text-sm font-semibold text-slate-200">{loadingStatus}</h4>
+                      <div className="flex justify-center items-center space-x-1 text-slate-500">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-400 animate-pulse" />
+                        <span className="text-[10px] sm:text-xs">
+                          AI កំពុងបកប្រែ និងបំប្លែងព័ត៌មានយ៉ាងផ្ចិតផ្ចង់...
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Preview Tab Render panel */}
+                {hasProcessed && activeTab === "preview" && parsedPreview && (
+                  <div className={`flex-grow flex ${compareMode ? "flex-col xl:flex-row gap-6" : "flex-col"}`}>
+                    {/* Source Image Panel (Only in Compare Mode) */}
+                    {compareMode && (
+                      <div className="xl:w-1/2 flex flex-col space-y-3">
+                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest text-center">រូបភាពដើម (Original)</p>
+                        <div className="bg-slate-900 rounded-xl border border-slate-800 p-2 overflow-y-auto max-h-[500px] xl:max-h-full custom-scrollbar">
+                          {uploadedImages.map((img, idx) => (
+                            <div key={img.id} className="mb-4 last:mb-0">
+                              <p className="text-[9px] text-slate-600 mb-1">ទំព័រ {idx + 1}</p>
+                              <img src={img.base64} alt={`Source ${idx}`} className="w-full rounded-lg" />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Result Preview Panel */}
+                    <div className={`${compareMode ? "xl:w-1/2" : "w-full"} flex flex-col`}>
+                      {compareMode && <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest text-center mb-3">លទ្ធផលបំប្លែង (Result)</p>}
+                      <div className="bg-[#fefdfa] text-[#1c1917] p-8 sm:p-12 rounded-xl border border-slate-200 flex-grow min-h-[440px] w-full mx-auto overflow-y-auto shadow-2xl relative select-text custom-scrollbar">
+                        {/* Paper shadow aesthetic binder lines */}
+                        <div className="absolute left-0 top-0 bottom-0 w-4 bg-gradient-to-r from-black/[0.04] to-transparent pointer-events-none"></div>
+                        <div className="absolute right-0 top-0 bottom-0 w-4 bg-gradient-to-l from-black/[0.04] to-transparent pointer-events-none"></div>
+
+                        {/* Header binder meta */}
+                        <div className="border-b border-[#1c1917]/10 pb-3.5 mb-6 text-center">
+                          <p className="font-serif text-[10px] sm:text-[11px] tracking-[0.15em] uppercase text-[#1c1917]/50">
+                            {docHeaderLabel}
+                          </p>
+                        </div>
+
+                        {/* Decoded content markup */}
+                        <article className="space-y-6 text-sm leading-relaxed text-justify relative z-10">
+                          {parsedPreview.title && (
+                            <h2 className="font-serif text-xl sm:text-2xl font-bold text-center mb-6 text-[#1c1917]/90 leading-tight">
+                              {parsedPreview.title}
+                            </h2>
+                          )}
+                          <div
+                            className="space-y-4 text-[13px] text-[#292524] tracking-wide leading-relaxed font-sans"
+                            dangerouslySetInnerHTML={{ __html: parsedPreview.bodyHtml }}
+                          />
+                        </article>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Raw TeX Code area output panel */}
+                {hasProcessed && activeTab === "code" && (
+                  <div className="flex-grow flex flex-col h-full">
+                    <textarea
+                      readOnly
+                      value={latexResult}
+                      className="w-full flex-grow bg-slate-950 text-emerald-400 font-mono text-[11px] p-4 rounded-xl border border-slate-800/80 focus:outline-none resize-none min-h-[480px] leading-relaxed custom-scrollbar shadow-inner"
+                    />
+                  </div>
+                )}
+
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </main>
+
+      {/* Dynamic Floating Notification */}
+      <Toast
+        message={toastMessage}
+        type={toastType}
+        onClose={() => setToastMessage(null)}
+      />
+    </div>
+  );
+}
